@@ -981,10 +981,29 @@ let transOn = localStorage.getItem('trans') !== '0', transMap = {}, transToken =
 function updTransBtn() { $('#transBtn').textContent = '🌐 Dịch: ' + (transOn ? 'Bật' : 'Tắt'); $('#transBtn').classList.toggle('on', transOn); }
 $('#transBtn').onclick = () => { transOn = !transOn; localStorage.setItem('trans', transOn ? '1' : '0'); updTransBtn(); lastTransText = null; showTrans(activeIdx); if (transOn) translateLyrics(); };
 updTransBtn();
+let googleBlocked = false;
 async function gtranslate(text) {
-  const r = await fetch('https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=vi&dt=t&q=' + encodeURIComponent(text));
-  const j = await r.json();
-  return { out: j[0].map(x => x[0]).join(''), lang: j[2] };
+  if (!googleBlocked) {
+    try {
+      const r = await fetch('https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=vi&dt=t&q=' + encodeURIComponent(text));
+      const j = await r.json();
+      return { out: j[0].map(x => x[0]).join(''), lang: j[2] };
+    } catch (e) { console.warn('Google translate failed, using MyMemory', e); googleBlocked = true; }
+  }
+  // fallback (some phones/browsers block Google's endpoint): MyMemory, max ~450 chars per request
+  const lines = text.split('\n'), out = [];
+  let buf = [];
+  const flush = async () => {
+    if (!buf.length) return;
+    const r = await fetch('https://api.mymemory.translated.net/get?langpair=en|vi&q=' + encodeURIComponent(buf.join('\n')));
+    const j = await r.json();
+    let res = (j.responseData && j.responseData.translatedText || '').split('\n');
+    if (res.length !== buf.length) { res = []; for (const l of buf) { const r1 = await (await fetch('https://api.mymemory.translated.net/get?langpair=en|vi&q=' + encodeURIComponent(l))).json(); res.push(r1.responseData ? r1.responseData.translatedText : ''); } }
+    out.push(...res); buf = [];
+  };
+  for (const l of lines) { if (buf.join('\n').length + l.length > 440) await flush(); buf.push(l); }
+  await flush();
+  return { out: out.join('\n'), lang: 'en' };
 }
 async function translateLyrics() {
   const token = ++transToken;
