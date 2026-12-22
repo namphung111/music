@@ -189,6 +189,8 @@ body.mc #drop { border-radius: 0; border: 4px dashed #fff; background: rgba(0,0,
 }
 
 .hidden-btn { display: none !important; }
+#accDlg code { user-select: all; background: rgba(255,255,255,.12); padding: 2px 6px; border-radius: 6px; word-break: break-all; }
+#accClient { margin-top: 6px; }
 .pcOnly { display: none; width: 36px; height: 36px; border-radius: 50%; border: 1px solid rgba(255,200,240,.4);
   background: rgba(255,255,255,.15); color: #fff; cursor: pointer; font-size: 14px; }
 body.pc .pcOnly { display: inline-block; }
@@ -283,6 +285,7 @@ body.scene dialog { background: #2a1838; border-color: #6a3a7a; }
     <input type="text" id="spLink" placeholder="Dán link Spotify hoặc YouTube...">
     <button class="btn on" id="spGo">▶ Phát link</button>
     <button class="btn" id="pcBtn">💻 Nhạc trên máy</button>
+    <button class="btn" id="accBtn">🟢 Spotify của tôi</button>
     <label class="btn">🎵 Mở bài hát<input type="file" id="audioFile" accept="audio/*,video/*"></label>
     <label class="btn hidden-btn">📄 Mở file .lrc<input type="file" id="lrcFile" accept=".lrc,.txt"></label>
     <button class="btn" id="searchBtn">🔎 Tìm lyric online</button>
@@ -333,6 +336,17 @@ body.scene dialog { background: #2a1838; border-color: #6a3a7a; }
   <p>Dán nội dung .lrc (có thời gian dạng <code>[01:23.45]</code>), hoặc dán lyric thường (mỗi câu một dòng) rồi dùng <b>⏱ Tự sync</b> để bấm thời gian.</p>
   <textarea id="pasteText" placeholder="[00:12.30]Câu hát đầu tiên&#10;[00:16.80]Câu hát thứ hai"></textarea>
   <div class="row"><button class="btn" id="pasteCancel">Hủy</button><button class="btn on" id="pasteOk">Dùng lyric này</button></div>
+</dialog>
+
+<dialog id="accDlg">
+  <h3>Kết nối tài khoản Spotify</h3>
+  <p id="accState"></p>
+  <div id="accSetup">
+    <p>Làm một lần: vào <b>developer.spotify.com/dashboard</b> → <b>Create app</b>. Tên và mô tả gì cũng được. Ở <b>Redirect URIs</b> thêm đúng địa chỉ bên dưới, tick <b>Web API</b>, bấm Save rồi copy <b>Client ID</b> dán vào đây.</p>
+    <p>Redirect URI: <code id="accRedirect"></code></p>
+    <input type="text" id="accClient" placeholder="Client ID (32 ký tự)">
+  </div>
+  <div class="row"><button class="btn" id="accLogout">Đăng xuất</button><button class="btn" id="accClose">Đóng</button><button class="btn on" id="accGo">Đăng nhập Spotify</button></div>
 </dialog>
 
 <dialog id="searchDlg">
@@ -1117,9 +1131,118 @@ function startPC() {
 $('#pcBtn').onclick = startPC;
 // auto-connect to the music app on this computer when the page opens
 const isLocal = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname) || /^(192\.168|10\.|172\.(1[6-9]|2\d|3[01]))\./.test(location.hostname);
-if (isLocal && location.protocol.startsWith('http')) startPC(); else $('#pcBtn').style.display = 'none';
-$('#prevBtn').onclick = () => pcCmd('prev');
-$('#nextBtn').onclick = () => pcCmd('next');
+if (!(isLocal && location.protocol.startsWith('http'))) $('#pcBtn').style.display = 'none';
+$('#prevBtn').onclick = () => ext && ext.prev ? ext.prev() : pcCmd('prev');
+$('#nextBtn').onclick = () => ext && ext.next ? ext.next() : pcCmd('next');
+
+/* ================= SPOTIFY ACCOUNT (works on phone: reads what your account is playing) ================= */
+const SP_CLIENT_DEFAULT = '';   // can be filled in so the phone needs no setup
+const SP_SCOPES = 'user-read-currently-playing user-read-playback-state user-modify-playback-state';
+function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+function lsSet(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch (e) {} }
+function spRedirect() { return location.origin.replace('//localhost', '//127.0.0.1') + location.pathname; }
+function spClient() { return lsGet('spClient') || SP_CLIENT_DEFAULT; }
+const b64url = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+async function spLogin() {
+  const cid = ($('#accClient').value.trim() || spClient());
+  if (!/^[0-9a-f]{32}$/i.test(cid)) { $('#accState').textContent = 'Client ID chưa đúng (32 ký tự chữ và số).'; return; }
+  if (location.hostname === 'localhost') { location.replace(spRedirect() + '#login'); return; }   // Spotify only accepts 127.0.0.1
+  lsSet('spClient', cid);
+  const verifier = b64url(crypto.getRandomValues(new Uint8Array(48)));
+  lsSet('spVerifier', verifier);
+  const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+  const q = new URLSearchParams({ response_type: 'code', client_id: cid, scope: SP_SCOPES, redirect_uri: spRedirect(),
+    code_challenge_method: 'S256', code_challenge: challenge });
+  location.href = 'https://accounts.spotify.com/authorize?' + q;
+}
+async function spToken(params) {
+  const r = await fetch('https://accounts.spotify.com/api/token', { method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(params) });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error_description || j.error || r.status);
+  lsSet('spAccess', j.access_token); lsSet('spExpires', String(Date.now() + (j.expires_in - 60) * 1000));
+  if (j.refresh_token) lsSet('spRefresh', j.refresh_token);
+  return j.access_token;
+}
+async function spAccess() {
+  if (lsGet('spAccess') && Date.now() < +lsGet('spExpires')) return lsGet('spAccess');
+  if (!lsGet('spRefresh')) return null;
+  return spToken({ grant_type: 'refresh_token', refresh_token: lsGet('spRefresh'), client_id: spClient() });
+}
+async function spWeb(path, method = 'GET') {
+  const tok = await spAccess(); if (!tok) throw new Error('login');
+  const r = await fetch('https://api.spotify.com/v1' + path, { method, headers: { Authorization: 'Bearer ' + tok } });
+  if (r.status === 401) { lsSet('spAccess', null); throw new Error('expired'); }
+  if (r.status === 204 || r.status === 202) return null;
+  const txt = await r.text(); return txt ? JSON.parse(txt) : null;
+}
+let accTimer = 0;
+async function accPoll() {
+  const me = ext; if (!me || me.kind !== 'acc') return;
+  let d;
+  try { d = await spWeb('/me/player/currently-playing'); }
+  catch (e) {
+    if (e.message === 'login') { stopExt(); alertMsg('🟢 Cần đăng nhập Spotify lại.'); }
+    else if (e.message !== 'expired') alertMsg('🟢 Lỗi kết nối Spotify: ' + e.message);
+    return;
+  }
+  if (ext !== me) return;
+  if (!d || !d.item) {
+    me.paused = true; $('#play').textContent = '▶';
+    if (me.key !== '__none') { me.key = '__none'; lyrics = []; render(); alertMsg('🟢 Spotify chưa phát bài nào. Mở Spotify (điện thoại hoặc máy tính) và bật một bài.'); }
+    return;
+  }
+  const pos = (d.progress_ms || 0) / 1000, predicted = currentTime(), wasPaused = me.paused;
+  me.paused = !d.is_playing; me.dur = (d.item.duration_ms || 0) / 1000;
+  if (Math.abs(predicted - pos) > 0.8 || wasPaused !== me.paused || me.key !== d.item.id) { me.pos = pos; me.at = performance.now(); }
+  $('#play').textContent = me.paused ? '▶' : '❚❚';
+  if (me.key !== d.item.id) {
+    me.key = d.item.id;
+    loadLyricsFor(d.item.name, (d.item.artists || [])[0]?.name || '', me.dur, '🟢');
+  }
+}
+function startAcc() {
+  startExt({ kind: 'acc',
+    toggle() { spWeb(this.paused ? '/me/player/play' : '/me/player/pause', 'PUT').catch(() => {}); this.paused = !this.paused; this.at = performance.now(); setTimeout(accPoll, 400); },
+    seek(t) { spWeb('/me/player/seek?position_ms=' + Math.round(t * 1000), 'PUT').catch(() => {}); setTimeout(accPoll, 500); },
+    next() { spWeb('/me/player/next', 'POST').catch(() => {}); setTimeout(accPoll, 700); },
+    prev() { spWeb('/me/player/previous', 'POST').catch(() => {}); setTimeout(accPoll, 700); },
+    stop() { clearInterval(accTimer); } }, 'pc');
+  $('#accBtn').classList.add('on');
+  alertMsg('🟢 Đang kết nối tài khoản Spotify...');
+  accPoll(); clearInterval(accTimer); accTimer = setInterval(accPoll, 1500);
+}
+const _stopExt = stopExt;
+stopExt = function () { _stopExt(); $('#accBtn').classList.remove('on'); };
+function openAcc() {
+  const logged = !!lsGet('spRefresh');
+  $('#accRedirect').textContent = spRedirect();
+  $('#accClient').value = spClient();
+  $('#accSetup').style.display = logged ? 'none' : '';
+  $('#accLogout').style.display = logged ? '' : 'none';
+  $('#accGo').textContent = logged ? 'Theo dõi bài đang phát' : 'Đăng nhập Spotify';
+  $('#accState').textContent = logged ? 'Đã đăng nhập. Web sẽ tự hiện lyric bài bạn đang phát trên Spotify (điện thoại hoặc máy tính).' : 'Cần tài khoản Spotify Premium.';
+  $('#accDlg').showModal();
+}
+$('#accBtn').onclick = openAcc;
+$('#accClose').onclick = () => $('#accDlg').close();
+$('#accLogout').onclick = () => { ['spAccess', 'spRefresh', 'spExpires'].forEach(k => lsSet(k, null)); if (ext && ext.kind === 'acc') stopExt(); $('#accDlg').close(); alertMsg('Đã đăng xuất Spotify.'); };
+$('#accGo').onclick = () => { if (lsGet('spRefresh')) { $('#accDlg').close(); startAcc(); } else spLogin(); };
+
+// startup: finish a Spotify login, then pick the best automatic source
+(async () => {
+  const qs = new URLSearchParams(location.search);
+  if (qs.get('code') && lsGet('spVerifier')) {
+    try {
+      await spToken({ grant_type: 'authorization_code', code: qs.get('code'), redirect_uri: spRedirect(), client_id: spClient(), code_verifier: lsGet('spVerifier') });
+      lsSet('spVerifier', null);
+    } catch (e) { alertMsg('Đăng nhập Spotify lỗi: ' + e.message); }
+    history.replaceState(null, '', location.pathname);
+  } else if (qs.get('error')) { alertMsg('Spotify từ chối đăng nhập: ' + qs.get('error')); history.replaceState(null, '', location.pathname); }
+  if (location.hash === '#login') { history.replaceState(null, '', location.pathname); openAcc(); return; }
+  if (lsGet('spRefresh')) startAcc();
+  else if (isLocal && location.protocol.startsWith('http')) startPC();
+})();
 </script>
 </body>
 </html>
