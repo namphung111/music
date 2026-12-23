@@ -990,20 +990,20 @@ async function gtranslate(text) {
       return { out: j[0].map(x => x[0]).join(''), lang: j[2] };
     } catch (e) { console.warn('Google translate failed, using MyMemory', e); googleBlocked = true; }
   }
-  // fallback (some phones/browsers block Google's endpoint): MyMemory, max ~450 chars per request
+  // fallback (some phones/browsers block Google's endpoint): MyMemory with language auto-detect, max ~450 chars per request
   const lines = text.split('\n'), out = [];
   let buf = [];
   const flush = async () => {
     if (!buf.length) return;
-    const r = await fetch('https://api.mymemory.translated.net/get?langpair=en|vi&q=' + encodeURIComponent(buf.join('\n')));
+    const r = await fetch('https://api.mymemory.translated.net/get?langpair=autodetect|vi&q=' + encodeURIComponent(buf.join('\n')));
     const j = await r.json();
     let res = (j.responseData && j.responseData.translatedText || '').split('\n');
-    if (res.length !== buf.length) { res = []; for (const l of buf) { const r1 = await (await fetch('https://api.mymemory.translated.net/get?langpair=en|vi&q=' + encodeURIComponent(l))).json(); res.push(r1.responseData ? r1.responseData.translatedText : ''); } }
+    if (res.length !== buf.length) { res = []; for (const l of buf) { const r1 = await (await fetch('https://api.mymemory.translated.net/get?langpair=autodetect|vi&q=' + encodeURIComponent(l))).json(); res.push(r1.responseData ? r1.responseData.translatedText : ''); } }
     out.push(...res); buf = [];
   };
   for (const l of lines) { if (buf.join('\n').length + l.length > 440) await flush(); buf.push(l); }
   await flush();
-  return { out: out.join('\n'), lang: 'en' };
+  return { out: out.join('\n'), lang: 'auto' };
 }
 async function translateLyrics() {
   const token = ++transToken;
